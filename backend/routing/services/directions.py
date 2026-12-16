@@ -180,7 +180,14 @@ def _distinct(candidate: RawRoute, chosen: list[RawRoute]) -> bool:
     return all(geo.overlap_ratio(candidate.coords, c.coords) < MAX_OVERLAP for c in chosen)
 
 
-VIA_OFFSETS = [(0.5, 0.18), (0.5, -0.18), (0.4, 0.32), (0.6, -0.32), (0.5, 0.45), (0.5, -0.45)]
+# Tried in pairs (one each side) and only until we have three routes, so a typical
+# trip costs 1–3 routing calls rather than 7 (ORS's free tier allows 40/minute).
+VIA_STAGES = [
+    [(0.5, 0.15), (0.5, -0.15)],
+    [(0.45, 0.3), (0.55, -0.3)],
+    [(0.5, 0.45), (0.5, -0.45)],
+]
+ROUTE_CACHE_S = 30 * 60
 
 
 def get_routes(origin, dest, load_lbs: float) -> list[RawRoute]:
@@ -189,7 +196,21 @@ def get_routes(origin, dest, load_lbs: float) -> list[RawRoute]:
 
         return mock.routes(origin, dest)
 
+    from django.core.cache import cache
+
     o, d = (origin["lon"], origin["lat"]), (dest["lon"], dest["lat"])
+    # Routes don't depend on departure time, so repeat plans (other times, intervals)
+    # reuse them. Load is bucketed because ORS weight restrictions only bite at the top.
+    key = f"routes:{o[0]:.4f},{o[1]:.4f}:{d[0]:.4f},{d[1]:.4f}:{int(load_lbs // 10_000)}"
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    routes = _get_routes_uncached(o, d, load_lbs)
+    cache.set(key, routes, ROUTE_CACHE_S)
+    return routes
+
+
+def _get_routes_uncached(o, d, load_lbs: float) -> list[RawRoute]:
     if geo.haversine_mi(o, d) < 1:
         raise ProviderError("Origin and destination are the same place.", status=400)
 
@@ -226,7 +247,6 @@ def get_routes(origin, dest, load_lbs: float) -> list[RawRoute]:
 
 def _add_via_alternatives(engine, o, d, load_lbs, chosen: list[RawRoute]) -> list[RawRoute]:
     fastest = chosen[0].duration_s
-    vias = [geo.offset_point(o, d, along, side) for along, side in VIA_OFFSETS]
 
     def run(via):
         try:
@@ -234,15 +254,25 @@ def _add_via_alternatives(engine, o, d, load_lbs, chosen: list[RawRoute]) -> lis
             if res:
                 res[0].via = via
                 return res[0]
+        except ProviderError as exc:
+            if exc.status == 429:  # rate-limited: stop asking, keep what we have
+                raise
+            log.info("via route failed: %s", exc)
         except Exception as exc:
             log.info("via route failed: %s", exc)
         return None
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        candidates = [c for c in pool.map(run, vias) if c]
-    for c in candidates:  # keep generation order: gentle detours first
+    for stage in VIA_STAGES:
         if len(chosen) >= WANTED:
             break
-        if c.duration_s <= fastest * MAX_SLOWDOWN and _distinct(c, chosen):
-            chosen.append(c)
+        vias = [geo.offset_point(o, d, along, side) for along, side in stage]
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                candidates = [c for c in pool.map(run, vias) if c]
+        except ProviderError:
+            log.warning("routing provider rate-limited; returning %d route(s)", len(chosen))
+            break
+        for c in candidates:  # gentle detours first
+            if len(chosen) < WANTED and c.duration_s <= fastest * MAX_SLOWDOWN and _distinct(c, chosen):
+                chosen.append(c)
     return chosen

@@ -22,12 +22,15 @@ def session() -> requests.Session:
     global _session
     if _session is None:
         s = requests.Session()
+        # Quick retries for transient 5xx only. 429 (rate limit) is NOT retried here:
+        # honouring a provider's Retry-After can stall a request for a minute, so the
+        # caller falls back to the next provider instead.
         retry = Retry(
-            total=2,
-            backoff_factor=0.5,
-            status_forcelist=(429, 500, 502, 503, 504),
+            total=1,
+            backoff_factor=0.3,
+            status_forcelist=(500, 502, 503, 504),
             allowed_methods=frozenset({"GET", "POST"}),
-            respect_retry_after_header=True,
+            respect_retry_after_header=False,
         )
         adapter = HTTPAdapter(max_retries=retry, pool_connections=20, pool_maxsize=20)
         s.mount("https://", adapter)

@@ -9,16 +9,18 @@ const STYLE = 'https://tiles.openfreemap.org/styles/positron'
 const FALLBACK_STYLE = {
   version: 8,
   sources: {
-    carto: {
+    // Esri's light-grey canvas needs no API key (CARTO's now does).
+    esri: {
       type: 'raster',
-      tiles: ['a', 'b', 'c', 'd'].map((s) => `https://${s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png`),
+      tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}'],
       tileSize: 256,
-      attribution: '© OpenStreetMap contributors © CARTO',
+      maxzoom: 16,
+      attribution: 'Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors',
     },
   },
   layers: [
     { id: 'bg', type: 'background', paint: { 'background-color': '#eef0f3' } },
-    { id: 'carto', type: 'raster', source: 'carto' },
+    { id: 'esri', type: 'raster', source: 'esri' },
   ],
 }
 const EMPTY = { type: 'FeatureCollection', features: [] }
@@ -94,10 +96,19 @@ export default function MapView({ plan, selectedId, onSelect, heatmap, hour, hea
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
     map.addControl(new maplibregl.ScaleControl({ unit: 'imperial' }), 'bottom-right')
     popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '280px', offset: 10 })
+    // Swap to the raster basemap only if the vector style itself fails (or never
+    // arrives); a slow but working style is left alone.
     let loaded = false
-    const fallback = () => { if (!loaded) map.setStyle(FALLBACK_STYLE) }
-    const timer = setTimeout(fallback, 7000)
-    map.once('error', fallback)
+    let fellBack = false
+    const fallback = () => {
+      if (loaded || fellBack) return
+      fellBack = true
+      map.setStyle(FALLBACK_STYLE)
+    }
+    const timer = setTimeout(fallback, 20000)
+    map.on('error', (e) => {
+      if (!loaded && /style|openfreemap/i.test(String(e?.error?.message || e?.error?.url || ''))) fallback()
+    })
 
     map.on('load', () => {
       loaded = true

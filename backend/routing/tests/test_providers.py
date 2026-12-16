@@ -26,6 +26,9 @@ def ors_feature(coords, step_durations):
 
 @pytest.fixture
 def live(settings):
+    from django.core.cache import cache
+
+    cache.clear()  # routes/weather/geocode results are cached between calls
     settings.PROVIDER_MODE = "live"
     settings.ORS_API_KEY = "test-key"
 
@@ -155,3 +158,21 @@ def test_geocode_falls_back_to_open_meteo_and_keeps_key_out_of_url(live, monkeyp
     res = geocode.search("Paris, TX", 3)
     assert res[0]["label"] == "Paris, Texas, US"          # US + state hint ranks first
     assert calls[-1][1]["name"] == "Paris"                 # text after the comma dropped
+
+
+def test_rate_limit_stops_extra_via_calls_and_routes_are_cached(live, monkeypatch):
+    calls = []
+
+    def engine(points, load, alternatives=False):
+        calls.append(len(points))
+        o, d = points[0], points[-1]
+        if len(points) == 2:
+            return [directions._finalize([o, d], [3600.0], "fake")]
+        raise ProviderError("ORS 429: rate limited", status=429)
+
+    monkeypatch.setattr(directions, "_ors_route", engine)
+    a = directions.get_routes({"lon": -90, "lat": 40}, {"lon": -88, "lat": 40}, 0)
+    assert len(a) == 1 and 1 <= calls.count(3) <= 2  # stopped within the first pair
+    n = len(calls)
+    directions.get_routes({"lon": -90, "lat": 40}, {"lon": -88, "lat": 40}, 0)
+    assert len(calls) == n                          # second plan served from cache

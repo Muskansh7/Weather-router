@@ -54,6 +54,9 @@ export default function App() {
       const data = await planTrip(payload)
       setPlan(data)
       setSelectedId(data.recommended_id)
+      if (window.matchMedia('(max-width: 900px)').matches) {
+        requestAnimationFrame(() => document.querySelector('.recommendation')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+      }
       // Heatmap loads after routes are on screen so the first paint stays fast.
       setHeatmap(null)
       setHeatError('')
