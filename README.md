@@ -35,7 +35,7 @@ The built React app is served by Django through WhiteNoise, so the whole thing d
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/geocode?q=` | Autocomplete (ORS/Pelias, Photon fallback) |
+| `GET /api/geocode?q=` | Autocomplete (ORS Pelias, Open-Meteo geocoder fallback) |
 | `POST /api/plan` | `{origin, destination, departure, load_lbs, interval_mi, hos_enabled}` → 3 ranked routes with checkpoints, ETAs, weather, risk, miles by level, recommendation |
 | `POST /api/heatmap` | `{lines, load_lbs}` → corridor grid × 49 hours of risk score, wind, rain and snow |
 | `GET /api/health` | Shows which providers are active |
@@ -46,10 +46,10 @@ The built React app is served by Django through WhiteNoise, so the whole thing d
 |---|---|---|
 | Routing | **OpenRouteService `driving-hgv`**: truck profile, with gross weight (35,000 lb tare + load) passed as a restriction | Public OSRM (car profile) |
 | Weather | **Open-Meteo** hourly forecast: free, 16 days, many points per call, native mph/inches | OpenWeatherMap 5-day/3-hour forecast |
-| Geocoding | ORS (Pelias) autocomplete | Photon (komoot) |
+| Geocoding | ORS Pelias autocomplete (`api.heigit.org`) | Open-Meteo geocoding |
 | Basemap | OpenFreeMap vector tiles | CARTO raster tiles |
 
-Every key is optional. With no keys at all, the app still works on OSRM, Photon and Open-Meteo.
+Every key is optional. With no keys at all, the app still works on OSRM and Open-Meteo. ORS calls use the current `api.heigit.org` endpoints (the old `api.openrouteservice.org` host now returns 410), and the key is sent as a header so it never lands in URLs or logs.
 
 ## Decisions and interpretations
 

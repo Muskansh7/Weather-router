@@ -23,6 +23,8 @@ from .http import ProviderError, session
 
 log = logging.getLogger(__name__)
 TIMEOUT = 25
+# api.openrouteservice.org was retired (HTTP 410) in favour of api.heigit.org.
+ORS_BASE = "https://api.heigit.org/openrouteservice"
 TRUCK_MAX_MPH = 65.0       # cap per-segment speeds: trucks don't do 75+ even where cars may
 TRACTOR_TARE_LBS = 35_000  # typical tractor + empty 53' trailer
 MAX_OVERLAP = 0.75
@@ -95,7 +97,7 @@ def _ors_request(points, load_lbs, alternatives: bool, use_weight=True) -> list[
         gross_t = (TRACTOR_TARE_LBS + max(0, load_lbs)) * 0.000453592
         body["options"] = {"vehicle_type": "hgv", "profile_params": {"restrictions": {"weight": round(min(gross_t, 60), 1)}}}
     r = session().post(
-        "https://api.openrouteservice.org/v2/directions/driving-hgv/geojson",
+        f"{ORS_BASE}/v2/directions/driving-hgv/geojson",
         json=body,
         headers={"Authorization": settings.ORS_API_KEY, "Content-Type": "application/json"},
         timeout=TIMEOUT,

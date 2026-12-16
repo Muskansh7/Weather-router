@@ -112,3 +112,46 @@ def test_open_meteo_parsing_and_time_semantics(live, monkeypatch):
     assert at["wind_mph"] == 5.5             # interpolated
     assert at["rain_in_hr"] == 0.06          # hour ending 06:00
     assert s.at(t0 - 7200) is None           # outside window
+
+
+def test_ors_uses_new_heigit_endpoint(live, monkeypatch):
+    seen = {}
+
+    class S:
+        def post(self, url, json, headers, timeout):
+            seen["url"] = url
+            return FakeResp({"features": [ors_feature([[-90, 40], [-89.9, 40]], [60])]})
+
+    monkeypatch.setattr(directions, "session", lambda: S())
+    directions._ors_route([(-90, 40), (-89.9, 40)], 0)
+    assert seen["url"].startswith("https://api.heigit.org/openrouteservice/v2/directions/driving-hgv")
+
+
+def test_geocode_falls_back_to_open_meteo_and_keeps_key_out_of_url(live, monkeypatch):
+    from django.core.cache import cache
+
+    from routing.services import geocode
+
+    cache.clear()
+    calls = []
+
+    class S:
+        def get(self, url, params=None, headers=None, timeout=None):
+            calls.append((url, params, headers))
+            if "pelias" in url:
+                assert "api_key" not in (params or {}) and headers["Authorization"] == "test-key"
+                return FakeResp({"error": "down"}, status=503).raise_()
+            return FakeResp({"results": [
+                {"name": "Paris", "admin1": "Île-de-France", "country_code": "FR", "latitude": 48.85, "longitude": 2.35, "population": 2_000_000},
+                {"name": "Paris", "admin1": "Texas", "admin1_code": "TX", "country_code": "US", "latitude": 33.66, "longitude": -95.55, "population": 25_000},
+            ]})
+
+    def raise_(self):
+        raise RuntimeError("503")
+
+    FakeResp.raise_ = raise_
+    FakeResp.raise_for_status = lambda self: None if self.status_code < 400 else raise_(self)
+    monkeypatch.setattr(geocode, "session", lambda: S())
+    res = geocode.search("Paris, TX", 3)
+    assert res[0]["label"] == "Paris, Texas, US"          # US + state hint ranks first
+    assert calls[-1][1]["name"] == "Paris"                 # text after the comma dropped

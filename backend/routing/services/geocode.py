@@ -1,7 +1,8 @@
 """Geocoding / autocomplete.
 
-OpenRouteService (Pelias) when ``ORS_API_KEY`` is set, otherwise Photon (komoot),
-which needs no key. Results are cached because autocomplete repeats a lot.
+OpenRouteService's Pelias (api.heigit.org) when ``ORS_API_KEY`` is set, with
+Open-Meteo's free geocoder as the fallback. The key travels in a header so it
+never appears in URLs or logs. Results are cached because autocomplete repeats a lot.
 """
 from __future__ import annotations
 
@@ -19,8 +20,9 @@ TIMEOUT = 8
 
 def _ors(q: str, limit: int) -> list[dict]:
     r = session().get(
-        "https://api.openrouteservice.org/geocode/autocomplete",
-        params={"api_key": settings.ORS_API_KEY, "text": q, "size": limit, "boundary.country": "US,CA,MX"},
+        "https://api.heigit.org/pelias/v1/autocomplete",
+        params={"text": q, "size": limit, "layers": "locality,localadmin,county,region,address,venue,postalcode"},
+        headers={"Authorization": settings.ORS_API_KEY},
         timeout=TIMEOUT,
     )
     r.raise_for_status()
@@ -31,15 +33,25 @@ def _ors(q: str, limit: int) -> list[dict]:
     return out
 
 
-def _photon(q: str, limit: int) -> list[dict]:
-    r = session().get("https://photon.komoot.io/api/", params={"q": q, "limit": limit, "lang": "en"}, timeout=TIMEOUT)
+def _open_meteo(q: str, limit: int) -> list[dict]:
+    # Open-Meteo matches place names only, so drop anything after the first comma
+    # ("Chicago, IL" → "Chicago") and rank North American results first.
+    name = q.split(",")[0].strip()
+    r = session().get(
+        "https://geocoding-api.open-meteo.com/v1/search",
+        params={"name": name, "count": max(limit * 2, 10), "language": "en", "format": "json"},
+        timeout=TIMEOUT,
+    )
     r.raise_for_status()
+    rows = r.json().get("results") or []
+    hint = q.lower()
+    rows.sort(key=lambda x: (x.get("country_code") not in ("US", "CA", "MX"),
+                             not (x.get("admin1", "").lower() in hint or (x.get("admin1_code") or "").lower() in hint),
+                             -(x.get("population") or 0)))
     out = []
-    for f in r.json().get("features", []):
-        p = f["properties"]
-        lon, lat = f["geometry"]["coordinates"]
-        parts = [p.get("name"), p.get("city") if p.get("city") != p.get("name") else None, p.get("state"), p.get("country")]
-        out.append({"label": ", ".join(x for x in parts if x), "lon": lon, "lat": lat})
+    for x in rows[:limit]:
+        parts = [x.get("name"), x.get("admin1"), x.get("country_code")]
+        out.append({"label": ", ".join(p for p in parts if p), "lon": x["longitude"], "lat": x["latitude"]})
     return out
 
 
@@ -56,7 +68,7 @@ def search(q: str, limit: int = 5) -> list[dict]:
     if hit is not None:
         return hit
     errors = []
-    providers = ([_ors] if settings.ORS_API_KEY else []) + [_photon]
+    providers = ([_ors] if settings.ORS_API_KEY else []) + [_open_meteo]
     for provider in providers:
         try:
             res = provider(q, limit)
