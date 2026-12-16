@@ -1,0 +1,15 @@
+# secrets
+.env
+*.env
+*.env.local
+backend.env.local
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# node
+node_modules/
+frontend/dist/
+# misc
+.DS_Store

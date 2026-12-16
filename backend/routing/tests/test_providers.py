@@ -1,0 +1,114 @@
+"""Provider adapters, exercised with canned HTTP responses (no network)."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from routing.services import directions, weather
+from routing.services.http import ProviderError
+
+
+class FakeResp:
+    def __init__(self, payload, status=200):
+        self._p, self.status_code, self.text = payload, status, str(payload)
+
+    def json(self):
+        return self._p
+
+
+def ors_feature(coords, step_durations):
+    steps, n = [], len(coords) - 1
+    per = n // len(step_durations)
+    for k, d in enumerate(step_durations):
+        a, b = k * per, (n if k == len(step_durations) - 1 else (k + 1) * per)
+        steps.append({"way_points": [a, b], "duration": d, "distance": 1000, "name": f"I-{80 + k}"})
+    return {"geometry": {"coordinates": coords}, "properties": {"segments": [{"steps": steps}]}}
+
+
+@pytest.fixture
+def live(settings):
+    settings.PROVIDER_MODE = "live"
+    settings.ORS_API_KEY = "test-key"
+
+
+def test_ors_parsing_and_truck_speed_cap(live, monkeypatch):
+    coords = [[-90 + i * 0.1, 40.0] for i in range(11)]  # ~52 mi
+    feat = ors_feature(coords, [600, 600])  # 20 min for 52 mi = way too fast → capped at 65 mph
+
+    class S:
+        def post(self, url, json, headers, timeout):
+            assert "driving-hgv" in url and headers["Authorization"] == "test-key"
+            assert json["options"]["vehicle_type"] == "hgv"
+            return FakeResp({"features": [feat]})
+
+    monkeypatch.setattr(directions, "session", lambda: S())
+    [r] = directions._ors_route([(-90, 40), (-89, 40)], 40_000)
+    assert r.provider == "openrouteservice-hgv"
+    assert abs(r.duration_s - r.distance_mi / 65 * 3600) < 1
+    assert r.summary.startswith("I-")
+
+
+def test_via_point_alternatives_fill_to_three(live, monkeypatch):
+    def fake_engine(points, load, alternatives=False):
+        o, d = points[0], points[-1]
+        if len(points) == 2:  # only one native route
+            return [directions._finalize([o, d], [3600.0], "fake")]
+        via = points[1]
+        return [directions._finalize([o, via, d], [2400.0, 2400.0], "fake")]
+
+    monkeypatch.setattr(directions, "_ors_route", fake_engine)
+    routes = directions.get_routes({"lon": -90, "lat": 40}, {"lon": -88, "lat": 40}, 0)
+    assert len(routes) == 3
+    assert routes[1].via and routes[2].via
+    # Distinct sides of the corridor.
+    assert (routes[1].via[1] - 40) * (routes[2].via[1] - 40) < 0
+
+
+def test_ors_failure_falls_back_to_osrm(live, monkeypatch):
+    def boom(*a, **k):
+        raise ProviderError("ORS 503: down", status=503)
+
+    calls = []
+
+    def osrm(points, load, alternatives=False):
+        calls.append(len(points))
+        o, d = points[0], points[-1]
+        mid = points[1] if len(points) == 3 else ((o[0] + d[0]) / 2, o[1])
+        return [directions._finalize([o, mid, d], [1800.0, 1800.0], "osrm-car")]
+
+    monkeypatch.setattr(directions, "_ors_route", boom)
+    monkeypatch.setattr(directions, "_osrm_route", osrm)
+    routes = directions.get_routes({"lon": -90, "lat": 40}, {"lon": -88, "lat": 40}, 0)
+    assert routes[0].provider == "osrm-car" and calls[0] == 2
+
+
+def test_open_meteo_parsing_and_time_semantics(live, monkeypatch):
+    from django.core.cache import cache
+
+    cache.clear()
+    now = datetime.now(timezone.utc)
+    day0 = now.date()
+    t0 = int(datetime(day0.year, day0.month, day0.day, tzinfo=timezone.utc).timestamp())
+    n = 48
+    payload = {"hourly": {
+        "time": [t0 + 3600 * i for i in range(n)],
+        "wind_speed_10m": [float(i) for i in range(n)],   # wind = hour index
+        "wind_gusts_10m": [0.0] * n,
+        "rain": [0.01 * i for i in range(n)],             # rain for hour ending at i
+        "showers": [0.0] * n,
+        "snowfall": [0.0] * n,
+        "temperature_2m": [32.0] * n,
+        "weather_code": [61] * n,
+    }}
+
+    class S:
+        def get(self, url, params, timeout):
+            assert params["wind_speed_unit"] == "mph" and params["precipitation_unit"] == "inch"
+            return FakeResp(payload)
+
+    monkeypatch.setattr(weather, "session", lambda: S())
+    series = weather.get_series([(-90.04, 40.01)], now, now + timedelta(hours=20))
+    s = series[(-90.0, 40.0)]
+    at = s.at(t0 + 5.5 * 3600)
+    assert at["wind_mph"] == 5.5             # interpolated
+    assert at["rain_in_hr"] == 0.06          # hour ending 06:00
+    assert s.at(t0 - 7200) is None           # outside window
