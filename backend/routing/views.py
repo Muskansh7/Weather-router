@@ -55,7 +55,7 @@ def health(request):
         "ok": True,
         "mode": settings.PROVIDER_MODE,
         "routing": "openrouteservice-hgv" if settings.ORS_API_KEY else "osrm-car",
-        "weather": "open-meteo" + (" (+openweather fallback)" if settings.OPENWEATHER_API_KEY else ""),
+        "weather": "open-meteo → met-norway" + (" → openweather" if settings.OPENWEATHER_API_KEY else ""),
         "geocoding": ("ors-pelias + " if settings.ORS_API_KEY else "") + "open-meteo",
     })
 

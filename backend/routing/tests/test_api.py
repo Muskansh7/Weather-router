@@ -121,7 +121,7 @@ def test_heatmap(client):
     assert r.status_code == 200, r.content
     hm = r.json()
     assert hm["hours"] == 48
-    assert 20 < len(hm["cells"]) <= 420
+    assert 20 < len(hm["cells"]) <= 240
     assert all(len(row) == 49 for row in hm["score"])
     flat = [v for row in hm["score"] for v in row if v is not None]
     assert min(flat) >= 0 and max(flat) <= 4 and max(flat) > 1  # storm shows up

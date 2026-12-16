@@ -45,11 +45,11 @@ The built React app is served by Django through WhiteNoise, so the whole thing d
 | Need | Primary | Fallback |
 |---|---|---|
 | Routing | **OpenRouteService `driving-hgv`**: truck profile, with gross weight (35,000 lb tare + load) passed as a restriction | Public OSRM (car profile) |
-| Weather | **Open-Meteo** hourly forecast: free, 16 days, many points per call, native mph/inches | OpenWeatherMap 5-day/3-hour forecast |
+| Weather | **Open-Meteo** hourly forecast: free, 16 days, many points per call, native mph/inches | **MET Norway** (api.met.no, keyless, hourly), then OpenWeatherMap |
 | Geocoding | ORS Pelias autocomplete (`api.heigit.org`) | Open-Meteo geocoding |
 | Basemap | OpenFreeMap vector tiles | CARTO raster tiles |
 
-Every key is optional. With no keys at all, the app still works on OSRM and Open-Meteo. ORS calls use the current `api.heigit.org` endpoints (the old `api.openrouteservice.org` host now returns 410), and the key is sent as a header so it never lands in URLs or logs.
+Open-Meteo's free quota is per IP, and cloud hosts share IPs, so when it answers "daily limit exceeded" the app switches to MET Norway for an hour automatically. MET Norway reports liquid precipitation, so it's split into rain or snow by temperature, using a 10:1 snow-to-water ratio. Every key is optional. With no keys at all, the app still works on OSRM and Open-Meteo. ORS calls use the current `api.heigit.org` endpoints (the old `api.openrouteservice.org` host now returns 410), and the key is sent as a header so it never lands in URLs or logs.
 
 ## Decisions and interpretations
 
@@ -92,7 +92,7 @@ Set `PROVIDER_MODE=mock` to work fully offline. It uses synthetic routes and a d
 ## Tests
 
 ```bash
-cd backend && pytest -q      # 82 tests
+cd backend && pytest -q      # 86 tests
 ```
 
 The tests cover every risk band edge, all the load rules, the continuous heatmap score staying inside its band, ranking priorities and tie-breaks, the explanation text, HOS timing, checkpoint spacing, geometry helpers, ORS and Open-Meteo parsing (including time semantics) using canned responses, ORS → OSRM fallback, detour alternatives, and end-to-end API invariants: ETAs increase along each route, miles by level add up to the route length, heavier loads never lower risk, and the HOS toggle lengthens the trip.

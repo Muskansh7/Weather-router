@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -146,19 +147,99 @@ def _openweather(cells, start_day, end_day) -> dict:
     return out
 
 
+# --- MET Norway (api.met.no) ------------------------------------------------
+# Free, keyless, global hourly forecast (~2.5 days hourly, then 6-hourly to ~9 days).
+# Terms: identify the app in the User-Agent and keep request rates modest.
+MET_URL = "https://api.met.no/weatherapi/locationforecast/2.0/complete"
+MET_UA = "TruckWeatherRouter/1.0 https://github.com/Muskansh7/Weather-router"
+MS_TO_MPH = 2.23694
+MM_TO_IN = 1 / 25.4
+SNOW_RATIO = 10  # inches of snow per inch of liquid water (standard 10:1)
+
+
+def _met_cell(cell) -> dict:
+    r = session().get(
+        MET_URL,
+        params={"lat": f"{cell[1]:.4f}", "lon": f"{cell[0]:.4f}"},
+        headers={"User-Agent": MET_UA},
+        timeout=15,
+    )
+    if r.status_code >= 400:
+        raise ProviderError(f"MET Norway {r.status_code}")
+    hours: dict[int, dict] = {}
+    for step in r.json()["properties"]["timeseries"]:
+        t = int(datetime.fromisoformat(step["time"].replace("Z", "+00:00")).timestamp())
+        d = step["data"]
+        inst = d.get("instant", {}).get("details", {})
+        if "next_1_hours" in d:
+            span, block = 1, d["next_1_hours"]
+        elif "next_6_hours" in d:
+            span, block = 6, d["next_6_hours"]
+        else:
+            span, block = 1, {}
+        precip_mm_hr = (block.get("details", {}).get("precipitation_amount") or 0) / span
+        temp_c = inst.get("air_temperature", 5.0)
+        liquid_in = precip_mm_hr * MM_TO_IN
+        snowing = temp_c <= 0.5
+        row = {
+            "wind": (inst.get("wind_speed") or 0) * MS_TO_MPH,
+            "gust": (inst.get("wind_speed_of_gust") or inst.get("wind_speed") or 0) * MS_TO_MPH,
+            # MET gives liquid-equivalent precipitation; split by temperature.
+            "rain": 0.0 if snowing else liquid_in,
+            "snow": liquid_in * SNOW_RATIO if snowing else 0.0,
+            "temp": temp_c * 9 / 5 + 32,
+            "code": 0,
+        }
+        # MET precipitation covers the period *after* t; our series stores the hour
+        # ending at each timestamp, so it lands on t+1h … t+span h.
+        for k in range(span):
+            hours.setdefault(t + 3600 * k, dict(row))
+            hours[t + 3600 * k]["rain"], hours[t + 3600 * k]["snow"] = row["rain"], row["snow"]
+    ts = sorted(hours)
+    return {
+        "t": ts,
+        **{k: [hours[x][k] for x in ts] for k in ("wind", "gust", "rain", "snow", "temp", "code")},
+    }
+
+
+def _met_norway(cells, start_day, end_day) -> dict:
+    out = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for cell, data in zip(cells, pool.map(_met_cell, cells)):
+            out[cell] = data
+    return out
+
+
+# When Open-Meteo reports its (per-IP) quota exhausted, skip it for a while.
+_open_meteo_blocked_until = 0.0
+
+
 def _fetch(cells, start_day, end_day) -> dict:
+    global _open_meteo_blocked_until
     if settings.PROVIDER_MODE == "mock":
         from . import mock
 
         return mock.weather(cells, start_day, end_day)
-    try:
-        return _open_meteo(cells, start_day, end_day)
-    except Exception as exc:
-        log.warning("Open-Meteo failed (%s); trying OpenWeather fallback", exc)
+    errors = []
+    if time.time() >= _open_meteo_blocked_until:
         try:
-            return _openweather(cells, start_day, end_day)
-        except Exception as exc2:
-            raise ProviderError(f"Weather data is unavailable right now ({exc2}).") from exc
+            return _open_meteo(cells, start_day, end_day)
+        except Exception as exc:
+            if "429" in str(exc):
+                _open_meteo_blocked_until = time.time() + 3600
+            log.warning("Open-Meteo failed (%s); trying MET Norway", exc)
+            errors.append(f"Open-Meteo: {exc}")
+    try:
+        return _met_norway(cells, start_day, end_day)
+    except Exception as exc:
+        log.warning("MET Norway failed (%s); trying OpenWeather", exc)
+        errors.append(f"MET Norway: {exc}")
+    try:
+        return _openweather(cells, start_day, end_day)
+    except Exception as exc:
+        errors.append(f"OpenWeather: {exc}")
+    log.error("all weather providers failed: %s", " | ".join(errors))
+    raise ProviderError("Weather data is unavailable right now. Please try again in a minute.")
 
 
 def get_series(points, start: datetime, end: datetime) -> dict[tuple[float, float], Series]:

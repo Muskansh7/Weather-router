@@ -193,7 +193,7 @@ def plan(req: PlanRequest) -> dict:
 
 # --- Corridor heatmap -------------------------------------------------------
 
-MAX_CELLS = 420
+MAX_CELLS = 240
 HEATMAP_HOURS = 48
 
 

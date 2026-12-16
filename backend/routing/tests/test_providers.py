@@ -176,3 +176,42 @@ def test_rate_limit_stops_extra_via_calls_and_routes_are_cached(live, monkeypatc
     n = len(calls)
     directions.get_routes({"lon": -90, "lat": 40}, {"lon": -88, "lat": 40}, 0)
     assert len(calls) == n                          # second plan served from cache
+
+
+def test_met_norway_fallback_when_open_meteo_quota_exhausted(live, monkeypatch):
+    from django.core.cache import cache
+
+    cache.clear()
+    weather._open_meteo_blocked_until = 0.0
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    steps = []
+    for h in range(6):
+        steps.append({
+            "time": (now + timedelta(hours=h)).isoformat().replace("+00:00", "Z"),
+            "data": {
+                "instant": {"details": {"wind_speed": 20.0, "air_temperature": -3.0}},  # 20 m/s, freezing
+                "next_1_hours": {"details": {"precipitation_amount": 2.54}},            # 0.1 in liquid
+            },
+        })
+    calls = []
+
+    class S:
+        def get(self, url, params=None, headers=None, timeout=None):
+            calls.append(url)
+            if "open-meteo" in url:
+                return FakeResp({"reason": "Daily API request limit exceeded"}, status=429)
+            assert "api.met.no" in url and "TruckWeatherRouter" in headers["User-Agent"]
+            return FakeResp({"properties": {"timeseries": steps}})
+
+    monkeypatch.setattr(weather, "session", lambda: S())
+    series = weather.get_series([(-90.0, 40.0)], now, now + timedelta(hours=4))
+    s = series[(-90.0, 40.0)]
+    at = s.at(now.timestamp() + 2 * 3600)
+    assert abs(at["wind_mph"] - 44.7) < 0.2        # m/s → mph
+    assert at["rain_in_hr"] == 0 and abs(at["snow_in_hr"] - 1.0) < 0.01   # 0.1 in liquid → 1 in snow
+    # Second fetch skips Open-Meteo while it is marked over quota.
+    cache.clear()
+    n_om = sum("open-meteo" in c for c in calls)
+    weather.get_series([(-91.0, 41.0)], now, now + timedelta(hours=4))
+    assert sum("open-meteo" in c for c in calls) == n_om
+    weather._open_meteo_blocked_until = 0.0
